@@ -57,10 +57,48 @@ the forward model.
 | constraint | edge mirror ratio | $\le 0.2$ |
 | constraint | maximum elongation | $\le 5$ |
 
+### What each quantity means
+
+A viable stellarator must confine the plasma (physics), be buildable (coils) and stay compact (cost). Each
+quantity guards against one way of failing. Aspect ratio and elongation are pure geometry of the boundary; the
+others depend on the magnetic field, which VMEC++ has to compute.
+
+- **Aspect ratio** $A = R_0 / a$ (major over minor radius): a slender torus needs a much larger machine for the
+  same plasma volume. $A \le 10$ asks for a device at least as compact as Wendelstein 7-X.
+- **Edge rotational transform per field period** $\lvert\iota_{edge}\rvert / N_{fp}$: in a torus, the field
+  gradient makes ions and electrons drift vertically in opposite directions; the resulting electric field
+  pushes the whole plasma outwards. Twisting the field lines makes a particle alternate between the top and
+  the bottom of the cross-section, so the drifts cancel. $\iota$ measures that twist; too little and
+  confinement degrades.
+- **Quasi-isodynamicity residual** $\log_{10} qi$: particles with a large perpendicular velocity are trapped
+  between regions of strong field (magnetic mirrors). In a generic stellarator their drift accumulates bounce
+  after bounce until they leave the plasma, including the fusion alpha particles that should heat it. In a
+  quasi-isodynamic (QI) field the drift averages to zero over a bounce. $qi$ measures the distance to a perfect
+  QI field; $\le 10^{-4}$ is required, the best shape of the data reaches $10^{-3.42}$.
+- **Edge mirror ratio** $\Delta = (B_{max} - B_{min}) / (B_{max} + B_{min})$: a QI field needs some variation
+  of $B$ to trap particles, but a strong variation needs extreme coils. $\Delta \le 0.2$ means
+  $B_{max} / B_{min} \le 1.5$.
+- **Maximum elongation** of the cross-sections along the torus: very flat sections need strongly curved coils
+  close to the plasma and leave no room for the breeding blanket and the neutron shield.
+- **Objective: minimum normalised magnetic gradient scale length** $L_{\nabla B} \approx B / \lvert\nabla B\rvert$,
+  normalised by $a / N_{fp}$ and taken at the worst point of the surface: the distance over which the field
+  changes. Distant coils can only produce a smooth field, so a large $L_{\nabla B}$ everywhere allows coils far
+  from the plasma and less twisted: it is a cheap proxy for coil simplicity.
+
+The thresholds are engineering choices of the benchmark, not laws of physics. They matter here because an
+error near a threshold flips a decision: a surrogate that is wrong on $\log_{10} qi$ near −4 accepts a shape
+that would lose its alpha particles.
+
 **None of the 26,746 shapes of the paper's baseline subset satisfies all five constraints** (the best
 $\log_{10} qi$ is −3.42): the region an optimiser is looking for lies outside the data, so the surrogate *has*
 to extrapolate there. The surrogate predicts the 12 metrics of the dataset, as in the paper; the 6 above drive
 the decisions.
+
+Since no shape is feasible, we call **near-feasible** the 10 % of shapes with the lowest benchmark feasibility
+score (the largest normalised constraint violation): score ≤ 0.4818, 2,675 shapes, which is also the test set
+of the FEAS split. Their score is set by $\log_{10} qi$ (75 %) or the edge mirror ratio (24 %): these two
+metrics decide 99 % of the feasibility answers ([notebook 02](notebooks/02_dataset_exploration.ipynb),
+section 6).
 
 With an uncertainty, the surrogate can answer each question in three ways: *surely yes*, *surely no*, or
 *don't know*, in which case VMEC++ is called. For every method we measure the trade-off between the share of
