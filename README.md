@@ -1,19 +1,27 @@
 # constellaration-surrogate-uq
 
-**Does a ConStellaration surrogate know when it is wrong?**
+**Can a neural surrogate stand in for the physics code of a stellarator optimiser, and does it know when it
+cannot?**
 
-Stellarator design relies on optimisers that query a physics code thousands of times. A neural-network
-*surrogate* can replace that code (milliseconds instead of minutes per shape), but an optimiser is built to
-explore shapes it has never seen, which is exactly where a surrogate is least reliable. This project measures
-whether the **uncertainty** a surrogate reports actually tracks its **error**, in particular out of
-distribution (OOD).
+Stellarator design relies on optimisers that evaluate thousands of candidate plasma shapes with an MHD
+equilibrium code (VMEC++, minutes per shape). For every candidate, the optimiser needs two answers:
+
+1. **Is the shape feasible?** Does it satisfy the five constraints of the benchmark?
+2. **Is it good?** What is the value of the objective, a proxy for how simple the coils can be?
+
+A neural-network surrogate gives both answers in milliseconds, but an optimiser is built to explore shapes it
+has never seen, which is where a surrogate is least reliable. A surrogate is only usable if its **uncertainty**
+tells the optimiser when to trust it and when to call VMEC++ instead. This project compares
+uncertainty-quantification methods on exactly that decision: **how many shapes must still be sent to VMEC++,
+and how many wrong decisions does the surrogate make on the others?**
 
 It builds on the open [ConStellaration](https://arxiv.org/abs/2506.19583) dataset and benchmark released by
 Proxima Fusion ([dataset](https://huggingface.co/datasets/proxima-fusion/constellaration),
 [code](https://github.com/proximafusion/constellaration)).
 
 > **Status (November 2026): work in progress.** Data pipeline, exploration, the baseline surrogate and its
-> uncertainty on the random split are done; out-of-distribution splits and other uncertainty methods are next. Numbers below come from the notebooks, `results/` and `analysis/` in this
+> uncertainty on the random split are done; the study is being refocused on the two decisions above, then
+> extended to out-of-distribution splits and other uncertainty methods. Numbers below come from the notebooks, `results/` and `analysis/` in this
 > repository.
 
 ## The problem in one picture
@@ -32,15 +40,32 @@ shape of the plasma boundary          forward model                      12 metr
   with 81 coefficients that actually vary, plus the number of field periods $N_{fp}$.
 - **Outputs:** the 12 metrics of the official forward model (`constellaration/forward_model.py`),
   with $\log_{10}$ applied to the QI residual.
-- **Question:** when the surrogate is wrong, does its predicted uncertainty say so?
+- **Question:** can the surrogate decide feasibility and objective on its own, and does its uncertainty say
+  when VMEC++ must be called instead?
 
-## Why it matters: the target region is outside the data
+## The decision problem
 
-The benchmark problem *SimpleToBuildQIStellarator* defines 5 feasibility constraints
-($A \le 10$, $|\iota_{edge}|/N_{fp} \ge 0.25$, $\log_{10} qi \le -4$, edge mirror ratio $\le 0.2$,
-max elongation $\le 5$). **None of the 26,746 shapes of the paper's baseline subset satisfies all of
-them**: the best $\log_{10} qi$ is −3.42. An optimiser guided by a surrogate therefore *has* to
-extrapolate, and it needs to know when the surrogate stops being trustworthy.
+We use the *Simple-to-Build QI* problem of the benchmark: one objective and five constraints, all computed by
+the forward model.
+
+| role | metric | requirement |
+|---|---|---|
+| objective | minimum normalised magnetic gradient scale length $L_{\nabla B}$ | maximise (simpler coils) |
+| constraint | aspect ratio $A$ | $\le 10$ |
+| constraint | edge rotational transform per field period $\lvert\iota_{edge}\rvert / N_{fp}$ | $\ge 0.25$ |
+| constraint | quasi-isodynamicity residual $\log_{10} qi$ | $\le -4$ |
+| constraint | edge mirror ratio | $\le 0.2$ |
+| constraint | maximum elongation | $\le 5$ |
+
+**None of the 26,746 shapes of the paper's baseline subset satisfies all five constraints** (the best
+$\log_{10} qi$ is −3.42): the region an optimiser is looking for lies outside the data, so the surrogate *has*
+to extrapolate there. The surrogate predicts the 12 metrics of the dataset, as in the paper; the 6 above drive
+the decisions.
+
+With an uncertainty, the surrogate can answer each question in three ways: *surely yes*, *surely no*, or
+*don't know*, in which case VMEC++ is called. For every method we measure the trade-off between the share of
+shapes sent to VMEC++ (cost) and the share of wrong decisions among the others (risk), on a random split and on
+splits that move towards the feasible region or away from the training data.
 
 ## Progress
 
