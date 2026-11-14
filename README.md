@@ -146,9 +146,9 @@ Inputs and targets are z-scored, so an MSE of 1 means "no better than predicting
 
 | model | architecture | weight decay | validation MSE | test R², 11 metrics | test R², gradient scale length |
 |---|---|---|---|---|---|
-| paper reproduction | 3 × 256 | 0 | 0.0508 | 0.936 – 0.990 | 0.757 |
-| **A (reference)** | 5 × 256 | 0.1 | **0.0449** | 0.945 – 0.992 | 0.759 |
-| B (comparison) | 6 × 256 | 0.2 | 0.0457 | 0.943 – 0.993 | 0.756 |
+| paper reproduction (`mlp3x256_k20`) | 3 × 256 | 0 | 0.0508 | 0.936 – 0.990 | 0.757 |
+| **A, reference (`mlp5x256_wd1e-1_k20`)** | 5 × 256 | 0.1 | **0.0449** | 0.945 – 0.992 | 0.759 |
+| B, comparison (`mlp6x256_wd2e-1_k20`) | 6 × 256 | 0.2 | 0.0457 | 0.943 – 0.993 | 0.756 |
 
 - **A deeper, regularised network is 12 % better than the paper's architecture** on validation, far above the
   measured run-to-run noise (≈ 0.001), and better on 11 of the 12 test metrics (6.5 to 15 % lower RMSE).
@@ -217,7 +217,8 @@ src/
   download_dataset.py   download the 'default' subset from Hugging Face, build data/processed and data/sample
   data.py               shared cleaning, paper-baseline filter; `python src/data.py` caches the filtered subset
   inspect_parquet.py    inspect parquet files: schema, row counts, missing values, size on disk
-  train_baseline.py     train an ensemble of MLPs on the RAND split; saves metrics, predictions and a training log
+  train_baseline.py     train an ensemble of MLPs on the RAND split; saves the ensemble, its predictions and a log
+  evaluate.py           constraints, feasibility score and objective; accuracy per target and decision criteria
   uq_metrics.py         score the uncertainty of trained ensembles (coverage, width, NLL, z-std, Spearman, calibration)
 notebooks/
   01_iota_exploration.ipynb      rotational transform: shear, A/iota consistency, benchmark constraint
@@ -226,7 +227,9 @@ notebooks/
 analysis/
   model_selection.md    how the baseline surrogate was chosen, with all calculations (also as PDF)
 figures/                figures used in this README
-results/                metrics (.csv) and training logs (.json) of every run; predictions (.npz) are git-ignored
+models/                 (git-ignored) trained ensembles: weights, architecture, normalisation
+results/                metrics (.csv) and training logs (.json) of every run, indexed in results/README.md;
+                        predictions (.npz) are git-ignored
 data/                   (git-ignored) raw shards, processed table, samples
 ```
 
@@ -244,9 +247,11 @@ Then open the notebooks in `notebooks/` with the `.venv` kernel. To train the th
 (about 20 min to 1 h each on a laptop CPU):
 
 ```bash
-uv run python src/train_baseline.py --n-members 20 --depth 5 --width 256 --weight-decay 1e-1 --tag _A_final
-uv run python src/train_baseline.py --n-members 20 --depth 6 --width 256 --weight-decay 2e-1 --tag _B_final
-uv run python src/train_baseline.py --n-members 20 --tag _paper
+uv run python src/train_baseline.py --n-members 20 --depth 5 --width 256 --weight-decay 1e-1 --tag _mlp5x256_wd1e-1_k20
+uv run python src/train_baseline.py --n-members 20 --depth 6 --width 256 --weight-decay 2e-1 --tag _mlp6x256_wd2e-1_k20
+uv run python src/train_baseline.py --n-members 20 --tag _mlp3x256_k20
+uv run python src/evaluate.py --report _mlp5x256_wd1e-1_k20  # accuracy per target and decision criteria (test set)
+uv run python src/evaluate.py                             # compare all runs on the validation set
 ```
 
 Random operations use fixed seeds: rerunning a command on CPU gives the same numbers.

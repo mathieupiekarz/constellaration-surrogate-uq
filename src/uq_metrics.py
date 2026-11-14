@@ -21,8 +21,8 @@ mean and the standard deviation over groups, so that the effect of K is not conf
 which networks were drawn.
 
 Usage:
-    uv run python src/uq_metrics.py                              # A, B, paper on the test set
-    uv run python src/uq_metrics.py --runs _A_final --ks 3 20    # one run, two ensemble sizes
+    uv run python src/uq_metrics.py                              # the three final models on the test set
+    uv run python src/uq_metrics.py --runs _mlp5x256_wd1e-1_k20 --ks 3 20    # one run, two ensemble sizes
     uv run python src/uq_metrics.py --set val                    # same on the validation set
 """
 import argparse
@@ -85,7 +85,7 @@ def score(P, y):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--runs", nargs="+", default=["_A_final", "_B_final", "_paper"], help="tags of trained runs")
+    p.add_argument("--runs", nargs="+", default=["_mlp5x256_wd1e-1_k20", "_mlp6x256_wd2e-1_k20", "_mlp3x256_k20"], help="tags of trained runs")
     p.add_argument("--split", default="RAND")
     p.add_argument("--ks", nargs="+", type=int, default=[3, 5, 10, 20], help="ensemble sizes to evaluate")
     p.add_argument("--set", default="test", choices=["test", "val"], help="shapes on which to score")

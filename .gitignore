@@ -12,6 +12,8 @@ Untitled*.ipynb
 # training outputs: per-member predictions are large and regenerable; metric CSVs and logs are kept
 results/*.npz
 results/test_*
+# trained ensembles (weights + normalisation): regenerable with src/train_baseline.py
+models/
 
 # Python
 .venv/

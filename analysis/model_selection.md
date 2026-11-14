@@ -313,14 +313,18 @@ between settings: it was looked at once, after the decision of section 5.
 Commands (20 networks each, member seed 0, same split and validation set as the search):
 
 ```
-uv run python src/train_baseline.py --n-members 20 --depth 5 --width 256 --weight-decay 1e-1 --tag _A_final
-uv run python src/train_baseline.py --n-members 20 --depth 6 --width 256 --weight-decay 2e-1 --tag _B_final
-uv run python src/train_baseline.py --n-members 20 --tag _paper
+uv run python src/train_baseline.py --n-members 20 --depth 5 --width 256 --weight-decay 1e-1 --tag _mlp5x256_wd1e-1_k20
+uv run python src/train_baseline.py --n-members 20 --depth 6 --width 256 --weight-decay 2e-1 --tag _mlp6x256_wd2e-1_k20
+uv run python src/train_baseline.py --n-members 20 --tag _mlp3x256_k20
 ```
 
-**Reproducibility.** Networks 0 to 9 of `_paper` stop at exactly the same epochs (114, 99, 104, 91, 99, 91, 113,
+Run names: A = `mlp5x256_wd1e-1_k20`, B = `mlp6x256_wd2e-1_k20`, paper = `mlp3x256_k20` (first named `_A_final`, `_B_final`, `_paper`).
+
+**Reproducibility.** Networks 0 to 9 of the paper reproduction stop at exactly the same epochs (114, 99, 104, 91, 99, 91, 113,
 96, 109, 119) with the same validation MSE as the first 10-network run of the paper's architecture: same data
-seed, same network seeds and same code give the same numbers on CPU.
+seed, same network seeds and same code give the same numbers on CPU. A and the paper reproduction were
+later retrained to save their weights (`models/`, 14 November): the new test predictions are identical to the
+old ones, network by network (largest absolute difference 0.0).
 
 ### 7.1 Results
 
