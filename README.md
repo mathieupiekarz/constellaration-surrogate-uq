@@ -171,26 +171,29 @@ Does the ensemble know when it is wrong? Each ensemble predicts the mean of its 
 standard deviation σ as uncertainty. Measured on the 5,349 test shapes ([notebook 03](notebooks/03_uq_rand.ipynb),
 `src/uq_metrics.py`):
 
+Means over the 6 decision metrics (objective + 5 constraints):
+
 | K = 20 | paper | A | B |
 |---|---|---|---|
-| RMSE (z-scored, mean of 12 targets) | 0.214 | **0.197** | 0.198 |
-| coverage of the 90 % interval | **0.867** | 0.793 | 0.705 |
-| std of (y − μ) / σ (ideal 1) | **1.18** | 1.44 | 1.80 |
-| Spearman(σ, \|error\|) | 0.514 | **0.521** | 0.501 |
+| RMSE (z-scored) | 0.221 | **0.205** | 0.206 |
+| coverage of the 90 % interval | **0.854** | 0.775 | 0.688 |
+| std of (y − μ) / σ (ideal 1) | **1.23** | 1.52 | 1.89 |
+| Spearman(σ, \|error\|) | 0.516 | **0.519** | 0.496 |
 
 ![Error vs announced uncertainty](figures/uq_rand_error_vs_sigma.png)
 
-- **σ ranks the shapes correctly:** the error rises steadily with σ for all three models, so the surrogate
-  knows *where* it is likely to be wrong.
-- **σ is too small:** all ensembles are over-confident. The ensemble only sees the disagreement between its
-  networks, not the error they share; weight decay makes the networks agree more than it makes them right,
-  so the more accurate models (A, B) are the less honest.
+- **σ ranks the shapes correctly on average:** the error rises steadily with σ for all three models, so the
+  surrogate knows *where* it is likely to be wrong. The ranking is weakest for $\log_{10} qi$ (Spearman 0.36),
+  the constraint that decides most feasibility answers.
+- **σ is too small:** all ensembles are over-confident, most of all on the objective (coverage 0.66 for A). The
+  ensemble only sees the disagreement between its networks, not the error they share; weight decay makes the
+  networks agree more than it makes them right, so the more accurate models (A, B) are the less honest.
 - **The errors are heavy-tailed:** most errors are smaller than σ, a few are much larger (calibration curves in
   [figures/](figures/uq_rand_calibration.png)), so rescaling σ by a single factor will not be enough everywhere.
 - **More networks help the uncertainty, not the prediction:** coverage still rises between 10 (the paper's
   choice) and 20 networks.
-- **Next:** recalibration and conformal prediction fitted on the validation set, then the same metrics on the
-  out-of-distribution splits.
+- **Next:** the two decisions with this uncertainty (cost/risk curve), recalibration and conformal prediction
+  fitted on the validation set, then the same on the out-of-distribution splits.
 
 ## Out-of-distribution splits
 
