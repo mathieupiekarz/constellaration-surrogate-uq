@@ -12,6 +12,7 @@ memorises its training data less (train/validation gap ×4.2 vs ×6.3 on average
 One target, the minimum normalised magnetic gradient scale length, stays at R² ≈ 0.76 whatever the setting.
 With 20 networks each (section 7), the validation MSE is 0.0508 (paper), **0.0449 (A)** and 0.0457 (B), and A
 beats the paper's architecture on 11 of the 12 test metrics.
+Re-scored on the decision metrics of the study (section 8), A remains the reference.
 
 ---
 
@@ -313,14 +314,18 @@ between settings: it was looked at once, after the decision of section 5.
 Commands (20 networks each, member seed 0, same split and validation set as the search):
 
 ```
-uv run python src/train_baseline.py --n-members 20 --depth 5 --width 256 --weight-decay 1e-1 --tag _A_final
-uv run python src/train_baseline.py --n-members 20 --depth 6 --width 256 --weight-decay 2e-1 --tag _B_final
-uv run python src/train_baseline.py --n-members 20 --tag _paper
+uv run python src/train_baseline.py --n-members 20 --depth 5 --width 256 --weight-decay 1e-1 --tag _mlp5x256_wd1e-1_k20
+uv run python src/train_baseline.py --n-members 20 --depth 6 --width 256 --weight-decay 2e-1 --tag _mlp6x256_wd2e-1_k20
+uv run python src/train_baseline.py --n-members 20 --tag _mlp3x256_k20
 ```
 
-**Reproducibility.** Networks 0 to 9 of `_paper` stop at exactly the same epochs (114, 99, 104, 91, 99, 91, 113,
+Run names: A = `mlp5x256_wd1e-1_k20`, B = `mlp6x256_wd2e-1_k20`, paper = `mlp3x256_k20` (first named `_A_final`, `_B_final`, `_paper`).
+
+**Reproducibility.** Networks 0 to 9 of the paper reproduction stop at exactly the same epochs (114, 99, 104, 91, 99, 91, 113,
 96, 109, 119) with the same validation MSE as the first 10-network run of the paper's architecture: same data
-seed, same network seeds and same code give the same numbers on CPU.
+seed, same network seeds and same code give the same numbers on CPU. A and the paper reproduction were
+later retrained to save their weights (`models/`, 14 November): the new test predictions are identical to the
+old ones, network by network (largest absolute difference 0.0).
 
 ### 7.1 Results
 
@@ -389,7 +394,96 @@ how calibration depends on $K$.
 
 ---
 
-## 8. Limitations
+## 8. Re-selection on the decision metrics
+
+The choices above used the mean error over the 12 metrics. The study was later refocused on two decisions
+(README, *The decision problem*) that depend on 6 metrics only: the objective $L_{\nabla B}$ and the 5
+constraints, combined into the benchmark feasibility score, with *near-feasible* = score $\le 0.4818$. This
+section re-scores the models on criteria taken from these decisions, **on the validation set** and **without
+retraining**: only the runs that saved their validation predictions can be re-scored (the 8 multi-seed runs of
+section 3.4 and the 3 final models), not the single runs of section 2.
+
+### 8.1 Criteria
+
+All MSE in z-scored units, on the ensemble mean (`src/evaluate.py`):
+
+| criterion | definition | question |
+|---|---|---|
+| `mse_12` | mean over the 12 metrics (the criterion of sections 2–7) | — |
+| `mse_6` | mean over the 6 decision metrics | both |
+| `mse_objective` | objective $L_{\nabla B}$ alone | 2 |
+| `mse_qi_mirror` | $\log_{10} qi$ and edge mirror ratio, which set the score of 99 % of near-feasible shapes | 1 |
+| `score_mae` | mean $\lvert$predicted − true$\rvert$ feasibility score, recomputed from the 5 predicted constraints | 1 |
+| `accuracy` | share of shapes whose near-feasible label is predicted correctly | 1 |
+| `false_feasible` | share of predicted near-feasible shapes that are not | 1 |
+| `missed` | share of near-feasible shapes predicted not near-feasible | 1 |
+
+### 8.2 Results (validation set, 2,139 shapes)
+
+| run | K | mse_12 | mse_6 | mse_objective | mse_qi_mirror | score_mae | accuracy | false_feasible | missed |
+|---|---|---|---|---|---|---|---|---|---|
+| A, seeds 1–4 (mean) | 3 | 0.0494 | 0.0647 | 0.2618 | 0.0263 | 0.0549 | 0.9769 | 0.1116 | 0.1099 |
+| B, seeds 1–4 (mean) | 3 | 0.0486 | 0.0639 | 0.2654 | 0.0250 | 0.0538 | 0.9780 | 0.1036 | 0.1076 |
+| **A** (`mlp5x256_wd1e-1_k20`) | 20 | **0.0449** | **0.0593** | **0.2446** | **0.0232** | **0.0509** | 0.9799 | **0.0909** | 0.1031 |
+| B (`mlp6x256_wd2e-1_k20`) | 20 | 0.0457 | 0.0605 | 0.2531 | 0.0238 | 0.0517 | **0.9804** | 0.0978 | **0.0897** |
+| paper (`mlp3x256_k20`) | 20 | 0.0508 | 0.0651 | 0.2481 | 0.0284 | 0.0573 | 0.9771 | 0.1081 | 0.1121 |
+
+The objective dominates `mse_6`: for A, $0.2446 / 6 = 0.041$ of the $0.0593$, the 5 constraints together
+$0.018$. It is the hardest metric for every model ($R^2 \approx 0.76$ on the test set).
+
+### 8.3 Two sources of randomness, two tests
+
+- **Training randomness** (which networks were drawn): measured with the 4 seeds of A and B at $K = 3$,
+  and the test of section 3: difference divided by its standard error
+  $\sqrt{s_A^2/n_A + s_B^2/n_B}$, real if above 2.
+- **Validation-set randomness** (which 2,139 shapes were drawn): measured for the final models with a
+  **paired bootstrap**: draw 2,139 validation shapes with replacement, compute the difference between two models
+  on the *same* shapes, repeat 1,000 times, and read the 2.5 % and 97.5 % quantiles. The difference is real if
+  this 95 % interval excludes 0. It ignores training randomness.
+
+**A vs B, seeds 1–4 ($K = 3$):** difference / standard error
+
+| criterion | A − B | ratio |
+|---|---|---|
+| mse_12 | $+0.0008 / 0.0007$ | +1.16 |
+| mse_6 | $+0.0008 / 0.0010$ | +0.83 |
+| mse_objective | $-0.0036 / 0.0042$ | −0.85 |
+| mse_qi_mirror | $+0.0014 / 0.0008$ | +1.71 |
+| score_mae | $+0.0011 / 0.0006$ | +1.87 |
+| accuracy | $-0.0012 / 0.0008$ | −1.39 |
+| false_feasible | $+0.0080 / 0.0069$ | +1.17 |
+| missed | $+0.0022 / 0.0092$ | +0.24 |
+
+All ratios are below 2: **no real difference between A and B** on any criterion.
+
+**Paired bootstrap, $K = 20$:** observed difference and 95 % interval
+
+| criterion | A − paper | interval | verdict | A − B | interval | verdict |
+|---|---|---|---|---|---|---|
+| mse_12 | −0.0060 | [−0.0072, −0.0049] | A better | −0.0008 | [−0.0015, −0.0001] | A better |
+| mse_6 | −0.0058 | [−0.0077, −0.0041] | A better | −0.0012 | [−0.0025, +0.0000] | no clear difference |
+| mse_objective | −0.0035 | [−0.0134, +0.0057] | no clear difference | −0.0084 | [−0.0153, −0.0016] | A better |
+| mse_qi_mirror | −0.0052 | [−0.0061, −0.0042] | A better | −0.0006 | [−0.0011, −0.0001] | A better |
+| score_mae | −0.0064 | [−0.0078, −0.0051] | A better | −0.0008 | [−0.0016, +0.0001] | no clear difference |
+| accuracy | +0.0028 | [−0.0019, +0.0075] | no clear difference | −0.0005 | [−0.0033, +0.0023] | no clear difference |
+| false_feasible | −0.0172 | [−0.0487, +0.0154] | no clear difference | −0.0069 | [−0.0279, +0.0138] | no clear difference |
+| missed | −0.0090 | [−0.0330, +0.0157] | no clear difference | +0.0135 | [+0.0000, +0.0323] | no clear difference |
+
+### 8.4 Reading
+
+- **A vs paper:** A predicts the two metrics that decide question 1 better ($\log_{10} qi$ + mirror ratio,
+  −18 %), hence the feasibility score (−11 %); the objective is tied.
+- **A vs B:** the bootstrap favours A on the objective and on $\log_{10} qi$ + mirror ratio, but the seed test
+  shows no real difference, and even leans the other way on $\log_{10} qi$ + mirror ratio (+1.71). The
+  bootstrap does not see training randomness: these two specific ensembles differ, but another draw of B could
+  reverse the gap. **A and B are equivalent**, as on the 12-metric criterion.
+- **The decision criteria themselves do not separate the models.** Only about 214 validation shapes are
+  near-feasible and each model mislabels about 40 shapes in total, so a difference of a few shapes stays
+  within chance. These criteria are better suited to *measure* a model (on the larger test set, with the
+  uncertainty; notebook 04) than to *choose* one.
+- **Decision: A remains the reference model,** now for the right reason; B is not used further.
+
+## 9. Limitations
 
 - Noise was measured on 2 settings with 5 runs each; its own uncertainty is about ±35 %.
 - About 25 settings were compared on the same validation set: the best ones benefit slightly from the luck of

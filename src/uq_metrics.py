@@ -8,7 +8,9 @@ For each shape, an ensemble of K networks gives
     sigma = standard deviation of the K     -> the uncertainty (disagreement between networks)
 and the uncertainty is honest if the true value y falls in mu +/- z * sigma as often as promised.
 
-Metrics, per run, per K and per target (all in z-scored units):
+Metrics, per run, per K and per target (all in z-scored units). The CSV files keep all 12 targets; the printed
+summary is averaged over the 6 decision metrics (objective + 5 constraints, see src/evaluate.py), or over all
+12 with --targets all:
     coverage90 / coverage95  fraction of shapes with |y - mu| <= z * sigma (ideal: 0.90 / 0.95)
     width90                  mean width 2 * 1.645 * sigma of the 90 % interval (smaller is better, if covered)
     nll                      mean Gaussian negative log-likelihood (lower is better; rewards accuracy and honesty)
@@ -21,8 +23,8 @@ mean and the standard deviation over groups, so that the effect of K is not conf
 which networks were drawn.
 
 Usage:
-    uv run python src/uq_metrics.py                              # A, B, paper on the test set
-    uv run python src/uq_metrics.py --runs _A_final --ks 3 20    # one run, two ensemble sizes
+    uv run python src/uq_metrics.py                              # the three final models on the test set
+    uv run python src/uq_metrics.py --runs _mlp5x256_wd1e-1_k20 --ks 3 20    # one run, two ensemble sizes
     uv run python src/uq_metrics.py --set val                    # same on the validation set
 """
 import argparse
@@ -31,6 +33,11 @@ from statistics import NormalDist
 
 import numpy as np
 import pandas as pd
+
+import evaluate as EV
+
+# the 6 metrics that drive the two decisions (objective + 5 constraints), names without the "metrics." prefix
+DECISION = [t.replace("metrics.", "") for t in EV.DECISION_TARGETS]
 
 Z90 = NormalDist().inv_cdf(0.95)   # 1.645: mu +/- Z90 * sigma contains 90 % of a Gaussian
 Z95 = NormalDist().inv_cdf(0.975)  # 1.960
@@ -85,10 +92,12 @@ def score(P, y):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--runs", nargs="+", default=["_A_final", "_B_final", "_paper"], help="tags of trained runs")
+    p.add_argument("--runs", nargs="+", default=["_mlp5x256_wd1e-1_k20", "_mlp6x256_wd2e-1_k20", "_mlp3x256_k20"], help="tags of trained runs")
     p.add_argument("--split", default="RAND")
     p.add_argument("--ks", nargs="+", type=int, default=[3, 5, 10, 20], help="ensemble sizes to evaluate")
     p.add_argument("--set", default="test", choices=["test", "val"], help="shapes on which to score")
+    p.add_argument("--targets", default="decision", choices=["decision", "all"],
+                   help="targets averaged in the printed summary (the CSV files keep all 12)")
     p.add_argument("--results", type=Path, default=Path(__file__).resolve().parents[1] / "results")
     args = p.parse_args()
 
@@ -104,7 +113,7 @@ def main():
                 m, observed = score(P_all[g * K:(g + 1) * K], y)
                 for j, t in enumerate(targets):
                     rows.append({"run": tag.lstrip("_"), "K": K, "group": g, "target": t,
-                                 **{k: float(v[j]) for k, v in m.items()}})
+                                 "decision": t in DECISION, **{k: float(v[j]) for k, v in m.items()}})
                     curves += [{"run": tag.lstrip("_"), "K": K, "group": g, "target": t,
                                 "expected": float(l), "observed": float(o)}
                                for l, o in zip(LEVELS, observed[:, j])]
@@ -114,8 +123,10 @@ def main():
     cal.to_csv(args.results / f"uq_calibration_{args.split}_{args.set}.csv", index=False)
 
     cols = ["rmse", "mean_sigma", "coverage90", "coverage95", "width90", "nll", "z_std", "spearman", "miscal_area"]
-    # 1) averaged over the 12 targets, then mean +/- std over the disjoint groups of networks
-    per_group = df.groupby(["run", "K", "group"])[cols].mean()
+    sel = df[df.decision] if args.targets == "decision" else df
+    which = "the 6 decision metrics" if args.targets == "decision" else "the 12 targets"
+    # 1) averaged over the selected targets, then mean +/- std over the disjoint groups of networks
+    per_group = sel.groupby(["run", "K", "group"])[cols].mean()
     summary = per_group.groupby(["run", "K"]).agg(["mean", "std"])
     table = pd.DataFrame(index=summary.index)
     for c in cols:
@@ -124,11 +135,11 @@ def main():
     n_groups = per_group.groupby(["run", "K"]).size()
     table.insert(0, "groups", n_groups)
     with pd.option_context("display.width", 220, "display.max_columns", 20):
-        print(f"\n=== {args.set} set, mean over the 12 targets (± std over disjoint groups of K networks) ===")
+        print(f"\n=== {args.set} set, mean over {which} (± std over disjoint groups of K networks) ===")
         print(table.to_string())
         # 2) per target, largest K of each run
         print(f"\n=== per target, K = {max(args.ks)} ===")
-        big = df[df.K == df.groupby("run").K.transform("max")]
+        big = sel[sel.K == sel.groupby("run").K.transform("max")]
         print(big.pivot_table(index="target", columns="run", values=["coverage90", "z_std", "spearman"])
                  .round(3).to_string())
     print(f"\nideal: coverage90 0.90, coverage95 0.95, z_std 1.00, miscal_area 0; spearman > 0 means the ensemble"

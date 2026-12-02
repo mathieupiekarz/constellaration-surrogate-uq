@@ -1,20 +1,44 @@
 # constellaration-surrogate-uq
 
-**Does a ConStellaration surrogate know when it is wrong?**
+**Can a neural surrogate stand in for the physics code of a stellarator optimiser, and does it know when it
+cannot?**
 
-Stellarator design relies on optimisers that query a physics code thousands of times. A neural-network
-*surrogate* can replace that code (milliseconds instead of minutes per shape), but an optimiser is built to
-explore shapes it has never seen, which is exactly where a surrogate is least reliable. This project measures
-whether the **uncertainty** a surrogate reports actually tracks its **error**, in particular out of
-distribution (OOD).
+Stellarator design relies on optimisers that evaluate thousands of candidate plasma shapes with an MHD
+equilibrium code (VMEC++, minutes per shape). For every candidate, the optimiser needs two answers:
+
+1. **Is the shape feasible?** Does it satisfy the five constraints of the benchmark?
+2. **Is it good?** What is the value of the objective, a proxy for how simple the coils can be?
+
+A neural-network surrogate gives both answers in milliseconds, but an optimiser is built to explore shapes it
+has never seen, which is where a surrogate is least reliable. A surrogate is only usable if its **uncertainty**
+tells the optimiser when to trust it and when to call VMEC++ instead. This project compares
+uncertainty-quantification methods on exactly that decision: **how many shapes must still be sent to VMEC++,
+and how many wrong decisions does the surrogate make on the others?**
 
 It builds on the open [ConStellaration](https://arxiv.org/abs/2506.19583) dataset and benchmark released by
 Proxima Fusion ([dataset](https://huggingface.co/datasets/proxima-fusion/constellaration),
 [code](https://github.com/proximafusion/constellaration)).
 
-> **Status (November 2026): work in progress.** Data pipeline, exploration, the baseline surrogate and its
-> uncertainty on the random split are done; out-of-distribution splits and other uncertainty methods are next. Numbers below come from the notebooks, `results/` and `analysis/` in this
-> repository.
+> **Status (December 2026): work in progress.** The two decisions are answered on a random split of the data;
+> out-of-distribution splits and other uncertainty methods (conformal prediction, MC Dropout, NLL) are next.
+> Numbers below come from the notebooks, `results/` and `analysis/` in this repository.
+
+## Key result so far
+
+![Cost/risk curve](figures/decision_cost_risk_rand.png)
+
+On a random split (5,349 test shapes, 9.7 % near-feasible), with the reference ensemble of 20 networks
+([notebook 04](notebooks/04_decisions_rand.ipynb)):
+
+- **Question 1 (near-feasible?).** Deciding every shape alone, the surrogate gives 2.1 % wrong answers and
+  10.8 % of its "yes" are false. Sending to VMEC++ only the shapes on which its 20 networks disagree (7.5 %)
+  leaves 0.36 % wrong answers and 2.3 % false "yes".
+- **The uncertainty is useful:** to reach 0.5 % wrong answers it needs 37 % fewer VMEC++ calls than a rule that
+  ignores it (5.7 % of the shapes instead of 9.0 %). It is still far from ideal: the errors are only 2.1 % of
+  the shapes, and it finds only part of them.
+- **Question 2 (which shapes are best?).** The 10 best shapes chosen by the surrogate are within 2–4 % of the
+  truly best objective. But optimising on the surrogate selects its errors: among its 25 best picks, 20 % are
+  not near-feasible. Ranking prudently (μ − 1.645 σ) brings that down to 8 %.
 
 ## The problem in one picture
 
@@ -32,15 +56,70 @@ shape of the plasma boundary          forward model                      12 metr
   with 81 coefficients that actually vary, plus the number of field periods $N_{fp}$.
 - **Outputs:** the 12 metrics of the official forward model (`constellaration/forward_model.py`),
   with $\log_{10}$ applied to the QI residual.
-- **Question:** when the surrogate is wrong, does its predicted uncertainty say so?
+- **Question:** can the surrogate decide feasibility and objective on its own, and does its uncertainty say
+  when VMEC++ must be called instead?
 
-## Why it matters: the target region is outside the data
+## The decision problem
 
-The benchmark problem *SimpleToBuildQIStellarator* defines 5 feasibility constraints
-($A \le 10$, $|\iota_{edge}|/N_{fp} \ge 0.25$, $\log_{10} qi \le -4$, edge mirror ratio $\le 0.2$,
-max elongation $\le 5$). **None of the 26,746 shapes of the paper's baseline subset satisfies all of
-them**: the best $\log_{10} qi$ is −3.42. An optimiser guided by a surrogate therefore *has* to
-extrapolate, and it needs to know when the surrogate stops being trustworthy.
+We use the *Simple-to-Build QI* problem of the benchmark: one objective and five constraints, all computed by
+the forward model.
+
+| role | metric | requirement |
+|---|---|---|
+| objective | minimum normalised magnetic gradient scale length $L_{\nabla B}$ | maximise (simpler coils) |
+| constraint | aspect ratio $A$ | $\le 10$ |
+| constraint | edge rotational transform per field period $\lvert\iota_{edge}\rvert / N_{fp}$ | $\ge 0.25$ |
+| constraint | quasi-isodynamicity residual $\log_{10} qi$ | $\le -4$ |
+| constraint | edge mirror ratio | $\le 0.2$ |
+| constraint | maximum elongation | $\le 5$ |
+
+### What each quantity means
+
+A viable stellarator must confine the plasma (physics), be buildable (coils) and stay compact (cost). Each
+quantity guards against one way of failing. Aspect ratio and elongation are pure geometry of the boundary; the
+others depend on the magnetic field, which VMEC++ has to compute.
+
+- **Aspect ratio** $A = R_0 / a$ (major over minor radius): a slender torus needs a much larger machine for the
+  same plasma volume. $A \le 10$ asks for a device at least as compact as Wendelstein 7-X.
+- **Edge rotational transform per field period** $\lvert\iota_{edge}\rvert / N_{fp}$: in a torus, the field
+  gradient makes ions and electrons drift vertically in opposite directions; the resulting electric field
+  pushes the whole plasma outwards. Twisting the field lines makes a particle alternate between the top and
+  the bottom of the cross-section, so the drifts cancel. $\iota$ measures that twist; too little and
+  confinement degrades.
+- **Quasi-isodynamicity residual** $\log_{10} qi$: particles with a large perpendicular velocity are trapped
+  between regions of strong field (magnetic mirrors). In a generic stellarator their drift accumulates bounce
+  after bounce until they leave the plasma, including the fusion alpha particles that should heat it. In a
+  quasi-isodynamic (QI) field the drift averages to zero over a bounce. $qi$ measures the distance to a perfect
+  QI field; $\le 10^{-4}$ is required, the best shape of the data reaches $10^{-3.42}$.
+- **Edge mirror ratio** $\Delta = (B_{max} - B_{min}) / (B_{max} + B_{min})$: a QI field needs some variation
+  of $B$ to trap particles, but a strong variation needs extreme coils. $\Delta \le 0.2$ means
+  $B_{max} / B_{min} \le 1.5$.
+- **Maximum elongation** of the cross-sections along the torus: very flat sections need strongly curved coils
+  close to the plasma and leave no room for the breeding blanket and the neutron shield.
+- **Objective: minimum normalised magnetic gradient scale length** $L_{\nabla B} \approx B / \lvert\nabla B\rvert$,
+  normalised by $a / N_{fp}$ and taken at the worst point of the surface: the distance over which the field
+  changes. Distant coils can only produce a smooth field, so a large $L_{\nabla B}$ everywhere allows coils far
+  from the plasma and less twisted: it is a cheap proxy for coil simplicity.
+
+The thresholds are engineering choices of the benchmark, not laws of physics. They matter here because an
+error near a threshold flips a decision: a surrogate that is wrong on $\log_{10} qi$ near −4 accepts a shape
+that would lose its alpha particles.
+
+**None of the 26,746 shapes of the paper's baseline subset satisfies all five constraints** (the best
+$\log_{10} qi$ is −3.42): the region an optimiser is looking for lies outside the data, so the surrogate *has*
+to extrapolate there. The surrogate predicts the 12 metrics of the dataset, as in the paper; the 6 above drive
+the decisions.
+
+Since no shape is feasible, we call **near-feasible** the 10 % of shapes with the lowest benchmark feasibility
+score (the largest normalised constraint violation): score ≤ 0.4818, 2,675 shapes, which is also the test set
+of the FEAS split. Their score is set by $\log_{10} qi$ (75 %) or the edge mirror ratio (24 %): these two
+metrics decide 99 % of the feasibility answers ([notebook 02](notebooks/02_dataset_exploration.ipynb),
+section 6).
+
+With an uncertainty, the surrogate can answer each question in three ways: *surely yes*, *surely no*, or
+*don't know*, in which case VMEC++ is called. For every method we measure the trade-off between the share of
+shapes sent to VMEC++ (cost) and the share of wrong decisions among the others (risk), on a random split and on
+splits that move towards the feasible region or away from the training data.
 
 ## Progress
 
@@ -53,6 +132,7 @@ extrapolate, and it needs to know when the surrogate stops being trustworthy.
 | Reproduce the paper's surrogate: ensemble of MLPs (3 × 256, tanh) | done |
 | Hyperparameter search, run-to-run noise, final 20-network ensembles ([details](analysis/model_selection.md)) | done |
 | Uncertainty metrics on RAND: NLL, 90/95 % coverage, interval width, uncertainty–error correlation | done |
+| The two decisions on RAND with uncertainty: cost/risk curve, choice of the best shapes (notebook 04) | done |
 | Compare deep ensemble, MC Dropout, conformal prediction (GP optional) on every split | planned |
 | Final figures, results and limitations in this README | planned |
 
@@ -83,19 +163,22 @@ Inputs and targets are z-scored, so an MSE of 1 means "no better than predicting
 
 | model | architecture | weight decay | validation MSE | test R², 11 metrics | test R², gradient scale length |
 |---|---|---|---|---|---|
-| paper reproduction | 3 × 256 | 0 | 0.0508 | 0.936 – 0.990 | 0.757 |
-| **A (reference)** | 5 × 256 | 0.1 | **0.0449** | 0.945 – 0.992 | 0.759 |
-| B (comparison) | 6 × 256 | 0.2 | 0.0457 | 0.943 – 0.993 | 0.756 |
+| paper reproduction (`mlp3x256_k20`) | 3 × 256 | 0 | 0.0508 | 0.936 – 0.990 | 0.757 |
+| **A, reference (`mlp5x256_wd1e-1_k20`)** | 5 × 256 | 0.1 | **0.0449** | 0.945 – 0.992 | 0.759 |
+| B, comparison (`mlp6x256_wd2e-1_k20`) | 6 × 256 | 0.2 | 0.0457 | 0.943 – 0.993 | 0.756 |
 
 - **A deeper, regularised network is 12 % better than the paper's architecture** on validation, far above the
   measured run-to-run noise (≈ 0.001), and better on 11 of the 12 test metrics (6.5 to 15 % lower RMSE).
 - **A and B are statistically indistinguishable** (5 seeds each at $K = 3$: 0.0493 ± 0.0008 vs
-  0.0485 ± 0.0010, difference 1.5 standard errors). A is the reference because it is smaller; B is kept because
-  its networks disagree less with each other, which should give narrower uncertainty intervals.
-- **The remaining error is bias, not variance:** fitting $	ext{MSE}_K = a + b/K$ gives a floor $a = 0.044$
+  0.0485 ± 0.0010, difference 1.5 standard errors). A is the reference because it is smaller; B was kept
+  for the uncertainty study, where it turned out the most over-confident, and is not used further.
+- **Re-scored on the decision criteria** (the 6 decision metrics, the feasibility score and the near-feasible
+  label, on the validation set; `src/evaluate.py`), A is better than the paper reproduction on log10 qi, the
+  mirror ratio and the feasibility score, tied on the objective, and equivalent to B: the choice of A stands.
+- **The remaining error is bias, not variance:** fitting $\text{MSE}_K = a + b/K$ gives a floor $a = 0.044$
   for A, so adding networks beyond 20 would not help.
 - **We do not reach the paper's reported accuracy** ($R^2 > 0.97$ for every metric). The minimum normalised
-  magnetic gradient scale length stays at $R^2 pprox 0.76$ for every architecture tried: it is a minimum over
+  magnetic gradient scale length stays at $R^2 \approx 0.76$ for every architecture tried: it is a minimum over
   the surface, which can jump when its location moves.
 
 How these models were chosen, with every table and every calculation (noise measurement, thresholds,
@@ -108,26 +191,29 @@ Does the ensemble know when it is wrong? Each ensemble predicts the mean of its 
 standard deviation σ as uncertainty. Measured on the 5,349 test shapes ([notebook 03](notebooks/03_uq_rand.ipynb),
 `src/uq_metrics.py`):
 
+Means over the 6 decision metrics (objective + 5 constraints):
+
 | K = 20 | paper | A | B |
 |---|---|---|---|
-| RMSE (z-scored, mean of 12 targets) | 0.214 | **0.197** | 0.198 |
-| coverage of the 90 % interval | **0.867** | 0.793 | 0.705 |
-| std of (y − μ) / σ (ideal 1) | **1.18** | 1.44 | 1.80 |
-| Spearman(σ, \|error\|) | 0.514 | **0.521** | 0.501 |
+| RMSE (z-scored) | 0.221 | **0.205** | 0.206 |
+| coverage of the 90 % interval | **0.854** | 0.775 | 0.688 |
+| std of (y − μ) / σ (ideal 1) | **1.23** | 1.52 | 1.89 |
+| Spearman(σ, \|error\|) | 0.516 | **0.519** | 0.496 |
 
 ![Error vs announced uncertainty](figures/uq_rand_error_vs_sigma.png)
 
-- **σ ranks the shapes correctly:** the error rises steadily with σ for all three models, so the surrogate
-  knows *where* it is likely to be wrong.
-- **σ is too small:** all ensembles are over-confident. The ensemble only sees the disagreement between its
-  networks, not the error they share; weight decay makes the networks agree more than it makes them right,
-  so the more accurate models (A, B) are the less honest.
+- **σ ranks the shapes correctly on average:** the error rises steadily with σ for all three models, so the
+  surrogate knows *where* it is likely to be wrong. The ranking is weakest for $\log_{10} qi$ (Spearman 0.36),
+  the constraint that decides most feasibility answers.
+- **σ is too small:** all ensembles are over-confident, most of all on the objective (coverage 0.66 for A). The
+  ensemble only sees the disagreement between its networks, not the error they share; weight decay makes the
+  networks agree more than it makes them right, so the more accurate models (A, B) are the less honest.
 - **The errors are heavy-tailed:** most errors are smaller than σ, a few are much larger (calibration curves in
   [figures/](figures/uq_rand_calibration.png)), so rescaling σ by a single factor will not be enough everywhere.
 - **More networks help the uncertainty, not the prediction:** coverage still rises between 10 (the paper's
   choice) and 20 networks.
-- **Next:** recalibration and conformal prediction fitted on the validation set, then the same metrics on the
-  out-of-distribution splits.
+- **Next:** the two decisions with this uncertainty (cost/risk curve), recalibration and conformal prediction
+  fitted on the validation set, then the same on the out-of-distribution splits.
 
 ## Out-of-distribution splits
 
@@ -154,16 +240,20 @@ src/
   download_dataset.py   download the 'default' subset from Hugging Face, build data/processed and data/sample
   data.py               shared cleaning, paper-baseline filter; `python src/data.py` caches the filtered subset
   inspect_parquet.py    inspect parquet files: schema, row counts, missing values, size on disk
-  train_baseline.py     train an ensemble of MLPs on the RAND split; saves metrics, predictions and a training log
+  train_baseline.py     train an ensemble of MLPs on the RAND split; saves the ensemble, its predictions and a log
+  evaluate.py           constraints, feasibility score and objective; accuracy per target and decision criteria
   uq_metrics.py         score the uncertainty of trained ensembles (coverage, width, NLL, z-std, Spearman, calibration)
 notebooks/
   01_iota_exploration.ipynb      rotational transform: shear, A/iota consistency, benchmark constraint
   02_dataset_exploration.ipynb   methods x NFP, failures, baseline subset, targets, inputs, OOD splits
   03_uq_rand.ipynb               calibration of the ensembles on the RAND split (figures in figures/)
+  04_decisions_rand.ipynb        the two decisions on the RAND split: objective error, cost/risk, best shapes
 analysis/
   model_selection.md    how the baseline surrogate was chosen, with all calculations (also as PDF)
 figures/                figures used in this README
-results/                metrics (.csv) and training logs (.json) of every run; predictions (.npz) are git-ignored
+models/                 (git-ignored) trained ensembles: weights, architecture, normalisation
+results/                metrics (.csv) and training logs (.json) of every run, indexed in results/README.md;
+                        predictions (.npz) are git-ignored
 data/                   (git-ignored) raw shards, processed table, samples
 ```
 
@@ -181,9 +271,11 @@ Then open the notebooks in `notebooks/` with the `.venv` kernel. To train the th
 (about 20 min to 1 h each on a laptop CPU):
 
 ```bash
-uv run python src/train_baseline.py --n-members 20 --depth 5 --width 256 --weight-decay 1e-1 --tag _A_final
-uv run python src/train_baseline.py --n-members 20 --depth 6 --width 256 --weight-decay 2e-1 --tag _B_final
-uv run python src/train_baseline.py --n-members 20 --tag _paper
+uv run python src/train_baseline.py --n-members 20 --depth 5 --width 256 --weight-decay 1e-1 --tag _mlp5x256_wd1e-1_k20
+uv run python src/train_baseline.py --n-members 20 --depth 6 --width 256 --weight-decay 2e-1 --tag _mlp6x256_wd2e-1_k20
+uv run python src/train_baseline.py --n-members 20 --tag _mlp3x256_k20
+uv run python src/evaluate.py --report _mlp5x256_wd1e-1_k20  # accuracy per target and decision criteria (test set)
+uv run python src/evaluate.py                             # compare all runs on the validation set
 ```
 
 Random operations use fixed seeds: rerunning a command on CPU gives the same numbers.
@@ -200,6 +292,13 @@ Random operations use fixed seeds: rerunning a command on CPU gives the same num
   validation set; learning rate, batch size and activation were not tuned.
 - The nearest-neighbour distance is a Euclidean distance in 81 dimensions; it says nothing about which
   coefficients matter physically.
+- Since no shape satisfies the five constraints, question 1 uses a proxy: *near-feasible* = the 10 % of shapes
+  closest to feasibility. Its threshold (0.4818) and the ranking of the binding constraints depend on the
+  benchmark's normalisation of the violations.
+- The architecture was chosen on the mean error over the 12 metrics, before the study was refocused on the
+  6 decision metrics; it was re-checked on the decision criteria afterwards, not re-searched.
+- So far the decisions are measured on a random split only, where test shapes resemble training shapes; the
+  selections of the best shapes contain 10 to 50 shapes, so their percentages are coarse.
 
 ## References
 

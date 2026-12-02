@@ -1,4 +1,7 @@
-"""Reproduce the paper's surrogate: an ensemble of MLPs mapping boundary Fourier coefficients to the 12 metrics.
+"""Train an ensemble of MLPs mapping boundary Fourier coefficients to the 12 metrics, and save it.
+
+This script only trains and saves. Evaluation is done from the saved files by src/evaluate.py (accuracy per
+target, decision criteria, comparison of runs) and src/uq_metrics.py (uncertainty).
 
 Protocol (ConStellaration paper, Appendix A.4): paper baseline subset (NFP = 3, DESC/VMEC, 0.05 % tails
 trimmed), 20 % held out for testing, targets z-scored with training statistics, ensemble of 10 MLPs with
@@ -13,11 +16,13 @@ Choices not specified by the paper (stated in the README):
   * optional regularisation against overfitting: weight decay (AdamW) and dropout after each hidden layer.
     Hyperparameters are compared on the VALIDATION score only; the test set is reported, never used to choose.
 
-Outputs (in --out, default results/):
-  baseline_<split><tag>_metrics.csv       per-target RMSE (z-scored and physical units) and R2 of the ensemble mean
-  baseline_<split><tag>_predictions.npz   per-member test AND validation predictions, reused later for the
-                                          uncertainty metrics (validation = calibration data for conformal prediction)
-  baseline_<split><tag>_training_log.json settings, per-member history, ensemble train/validation MSE
+Outputs:
+  models/baseline_<split><tag>.pt                 the trained ensemble: weights of every network, architecture,
+                                                  input features and normalisation (everything needed to predict
+                                                  on new shapes; git-ignored)
+  results/baseline_<split><tag>_predictions.npz   per-network test AND validation predictions (z-scored), truth,
+                                                  normalisation of the targets, row indices (git-ignored)
+  results/baseline_<split><tag>_training_log.json settings, per-network epochs and time, ensemble train/validation MSE
 
 Usage:
     uv run python src/train_baseline.py                      # RAND split, 10 members
@@ -25,6 +30,7 @@ Usage:
     uv run python src/train_baseline.py --weight-decay 1e-4 --dropout 0.1 --tag _wd1e-4_do0.1
     uv run python src/train_baseline.py --threads 2                   # leave CPU cores free for other work
     uv run python src/train_baseline.py --member-seed 1 --tag _s1     # same data split, other network seeds
+    uv run python src/evaluate.py --report _A_final                   # then: accuracy and decision criteria
 """
 
 import argparse
@@ -99,6 +105,26 @@ def train_member(X_tr, y_tr, X_val, y_val, seed, epochs, patience, batch_size, l
     return model, history
 
 
+def save_ensemble(path: Path, models: list, features: list, x_mu, x_sd, y_mu, y_sd, arch: dict, args) -> None:
+    """Save everything needed to rebuild the ensemble and predict on new shapes (see load_ensemble)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    torch.save({"state_dicts": [m.state_dict() for m in models], "arch": arch,
+                "features": list(features), "x_mu": x_mu.to_numpy(), "x_sd": x_sd.to_numpy(),
+                "targets": list(D.TARGETS), "y_mu": y_mu.to_numpy(), "y_sd": y_sd.to_numpy(),
+                "args": {k: str(v) for k, v in vars(args).items()}}, path)
+
+
+def load_ensemble(path: Path) -> tuple[list, dict]:
+    """Rebuild a saved ensemble: returns the networks (in eval mode) and the saved dictionary."""
+    ckpt = torch.load(path, weights_only=False)
+    models = []
+    for sd in ckpt["state_dicts"]:
+        m = MLP(**ckpt["arch"])
+        m.load_state_dict(sd)
+        models.append(m.eval())
+    return models, ckpt
+
+
 def main() -> None:
     p = argparse.ArgumentParser()
     p.add_argument("--split", default="RAND", choices=["RAND"])
@@ -120,6 +146,8 @@ def main() -> None:
     p.add_argument("--threads", type=int, default=0, help="CPU threads used by PyTorch (0 = PyTorch default)")
     p.add_argument("--tag", default="", help="suffix added to the output file names, e.g. _wd1e-4")
     p.add_argument("--out", type=Path, default=Path(__file__).resolve().parents[1] / "results")
+    p.add_argument("--models", type=Path, default=Path(__file__).resolve().parents[1] / "models",
+                   help="folder where the trained ensemble is saved")
     args = p.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
     if args.threads > 0:
@@ -145,7 +173,7 @@ def main() -> None:
     (X_fit, y_fit), (X_val, y_val), (X_te, y_te) = tensors(fit_idx), tensors(val_idx), tensors(test_idx)
     print(f"{len(features)} input features, {len(D.TARGETS)} targets")
 
-    preds, preds_val, preds_fit, log = [], [], [], []
+    preds, preds_val, preds_fit, log, models = [], [], [], [], []
     for k in range(args.n_members):
         t0 = time.time()
         member_seed = args.seed + 100 + 1000 * args.member_seed + k
@@ -153,6 +181,7 @@ def main() -> None:
                                    args.epochs, args.patience, args.batch_size, args.lr, args.schedule,
                                    args.width, args.depth, args.dropout, args.weight_decay)
         model.eval()
+        models.append(model)
         with torch.no_grad():
             preds.append(model(X_te).numpy())
             preds_val.append(model(X_val).numpy())
@@ -163,19 +192,11 @@ def main() -> None:
     val_mse = float(np.mean((np.mean(preds_val, axis=0) - y_val.numpy())**2))   # ensemble, all targets
     fit_mse = float(np.mean((np.mean(preds_fit, axis=0) - y_fit.numpy())**2))   # same, on the training rows
     P = np.stack(preds)                    # (members, n_test, targets), z-scored
-    mean = P.mean(axis=0)
     yt = y_te.numpy()
     sd = y_sd.to_numpy()
-    rows = []
-    for j, t in enumerate(D.TARGETS):
-        err = mean[:, j] - yt[:, j]
-        rows.append({"target": t.replace("metrics.", ""),
-                     "rmse_zscored": np.sqrt(np.mean(err**2)),
-                     "rmse_physical": np.sqrt(np.mean(err**2)) * sd[j],
-                     "r2": 1 - np.sum(err**2) / np.sum((yt[:, j] - yt[:, j].mean())**2),
-                     "rmse_single_member_mean": np.mean([np.sqrt(np.mean((P[m, :, j] - yt[:, j])**2)) for m in range(len(P))])})
-    metrics = pd.DataFrame(rows)
-    metrics.to_csv(args.out / f"{name}_metrics.csv", index=False)
+    arch = {"n_in": len(features), "n_out": len(D.TARGETS), "width": args.width, "depth": args.depth,
+            "dropout": args.dropout}
+    save_ensemble(args.models / f"{name}.pt", models, features, x_mu, x_sd, y_mu, y_sd, arch, args)
     np.savez_compressed(args.out / f"{name}_predictions.npz",
                         pred_z=P, y_true_z=yt, y_mu=y_mu.to_numpy(), y_sd=sd,
                         test_index=np.asarray(test_idx), targets=np.array(D.TARGETS),
@@ -184,12 +205,10 @@ def main() -> None:
         {"args": {k: str(v) for k, v in vars(args).items()}, "ensemble_train_mse": fit_mse,
          "ensemble_val_mse": val_mse, "members": log}, indent=1))
 
-    with pd.option_context("display.width", 160, "display.float_format", "{:.4f}".format):
-        print(metrics.to_string(index=False))
     print(f"\nensemble MSE (all targets, z-scored): train {fit_mse:.4f} | validation {val_mse:.4f}"
           f" | gap x{val_mse / fit_mse:.1f}   <- compare settings on the validation MSE")
-    print(f"all targets: R2 min {metrics.r2.min():.4f} | RMSE (z-scored) max {metrics.rmse_zscored.max():.4f}"
-          f"   (paper: R2 > 0.97, RMSE < 0.1 for all metrics)")
+    print(f"saved {args.models / f'{name}.pt'} and {args.out / f'{name}_predictions.npz'}")
+    print(f"evaluate with: uv run python src/evaluate.py --report {args.tag}")
 
 
 if __name__ == "__main__":
