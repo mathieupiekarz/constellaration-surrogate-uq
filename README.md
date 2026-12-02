@@ -19,10 +19,26 @@ It builds on the open [ConStellaration](https://arxiv.org/abs/2506.19583) datase
 Proxima Fusion ([dataset](https://huggingface.co/datasets/proxima-fusion/constellaration),
 [code](https://github.com/proximafusion/constellaration)).
 
-> **Status (November 2026): work in progress.** Data pipeline, exploration, the baseline surrogate and its
-> uncertainty on the random split are done; the study is being refocused on the two decisions above, then
-> extended to out-of-distribution splits and other uncertainty methods. Numbers below come from the notebooks, `results/` and `analysis/` in this
-> repository.
+> **Status (December 2026): work in progress.** The two decisions are answered on a random split of the data;
+> out-of-distribution splits and other uncertainty methods (conformal prediction, MC Dropout, NLL) are next.
+> Numbers below come from the notebooks, `results/` and `analysis/` in this repository.
+
+## Key result so far
+
+![Cost/risk curve](figures/decision_cost_risk_rand.png)
+
+On a random split (5,349 test shapes, 9.7 % near-feasible), with the reference ensemble of 20 networks
+([notebook 04](notebooks/04_decisions_rand.ipynb)):
+
+- **Question 1 (near-feasible?).** Deciding every shape alone, the surrogate gives 2.1 % wrong answers and
+  10.8 % of its "yes" are false. Sending to VMEC++ only the shapes on which its 20 networks disagree (7.5 %)
+  leaves 0.36 % wrong answers and 2.3 % false "yes".
+- **The uncertainty is useful:** to reach 0.5 % wrong answers it needs 37 % fewer VMEC++ calls than a rule that
+  ignores it (5.7 % of the shapes instead of 9.0 %). It is still far from ideal: the errors are only 2.1 % of
+  the shapes, and it finds only part of them.
+- **Question 2 (which shapes are best?).** The 10 best shapes chosen by the surrogate are within 2–4 % of the
+  truly best objective. But optimising on the surrogate selects its errors: among its 25 best picks, 20 % are
+  not near-feasible. Ranking prudently (μ − 1.645 σ) brings that down to 8 %.
 
 ## The problem in one picture
 
@@ -116,6 +132,7 @@ splits that move towards the feasible region or away from the training data.
 | Reproduce the paper's surrogate: ensemble of MLPs (3 × 256, tanh) | done |
 | Hyperparameter search, run-to-run noise, final 20-network ensembles ([details](analysis/model_selection.md)) | done |
 | Uncertainty metrics on RAND: NLL, 90/95 % coverage, interval width, uncertainty–error correlation | done |
+| The two decisions on RAND with uncertainty: cost/risk curve, choice of the best shapes (notebook 04) | done |
 | Compare deep ensemble, MC Dropout, conformal prediction (GP optional) on every split | planned |
 | Final figures, results and limitations in this README | planned |
 
@@ -153,12 +170,15 @@ Inputs and targets are z-scored, so an MSE of 1 means "no better than predicting
 - **A deeper, regularised network is 12 % better than the paper's architecture** on validation, far above the
   measured run-to-run noise (≈ 0.001), and better on 11 of the 12 test metrics (6.5 to 15 % lower RMSE).
 - **A and B are statistically indistinguishable** (5 seeds each at $K = 3$: 0.0493 ± 0.0008 vs
-  0.0485 ± 0.0010, difference 1.5 standard errors). A is the reference because it is smaller; B is kept because
-  its networks disagree less with each other, which should give narrower uncertainty intervals.
-- **The remaining error is bias, not variance:** fitting $	ext{MSE}_K = a + b/K$ gives a floor $a = 0.044$
+  0.0485 ± 0.0010, difference 1.5 standard errors). A is the reference because it is smaller; B was kept
+  for the uncertainty study, where it turned out the most over-confident, and is not used further.
+- **Re-scored on the decision criteria** (the 6 decision metrics, the feasibility score and the near-feasible
+  label, on the validation set; `src/evaluate.py`), A is better than the paper reproduction on log10 qi, the
+  mirror ratio and the feasibility score, tied on the objective, and equivalent to B: the choice of A stands.
+- **The remaining error is bias, not variance:** fitting $\text{MSE}_K = a + b/K$ gives a floor $a = 0.044$
   for A, so adding networks beyond 20 would not help.
 - **We do not reach the paper's reported accuracy** ($R^2 > 0.97$ for every metric). The minimum normalised
-  magnetic gradient scale length stays at $R^2 pprox 0.76$ for every architecture tried: it is a minimum over
+  magnetic gradient scale length stays at $R^2 \approx 0.76$ for every architecture tried: it is a minimum over
   the surface, which can jump when its location moves.
 
 How these models were chosen, with every table and every calculation (noise measurement, thresholds,
@@ -227,6 +247,7 @@ notebooks/
   01_iota_exploration.ipynb      rotational transform: shear, A/iota consistency, benchmark constraint
   02_dataset_exploration.ipynb   methods x NFP, failures, baseline subset, targets, inputs, OOD splits
   03_uq_rand.ipynb               calibration of the ensembles on the RAND split (figures in figures/)
+  04_decisions_rand.ipynb        the two decisions on the RAND split: objective error, cost/risk, best shapes
 analysis/
   model_selection.md    how the baseline surrogate was chosen, with all calculations (also as PDF)
 figures/                figures used in this README
@@ -271,6 +292,13 @@ Random operations use fixed seeds: rerunning a command on CPU gives the same num
   validation set; learning rate, batch size and activation were not tuned.
 - The nearest-neighbour distance is a Euclidean distance in 81 dimensions; it says nothing about which
   coefficients matter physically.
+- Since no shape satisfies the five constraints, question 1 uses a proxy: *near-feasible* = the 10 % of shapes
+  closest to feasibility. Its threshold (0.4818) and the ranking of the binding constraints depend on the
+  benchmark's normalisation of the violations.
+- The architecture was chosen on the mean error over the 12 metrics, before the study was refocused on the
+  6 decision metrics; it was re-checked on the decision criteria afterwards, not re-searched.
+- So far the decisions are measured on a random split only, where test shapes resemble training shapes; the
+  selections of the best shapes contain 10 to 50 shapes, so their percentages are coarse.
 
 ## References
 

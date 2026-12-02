@@ -129,6 +129,101 @@ def report(results: Path, split: str, tag: str, which: str) -> None:
         print(f"saved {results / f'{name}_metrics.csv'}")
 
 
+def load_predictions(results: Path, split: str, tag: str, which: str = "test") -> dict:
+    """Saved predictions of one run, back in physical units.
+
+    Returns {"targets": 12 column names, "pred": (networks, n, 12) per-network predictions,
+    "truth": (n, 12) DataFrame of true values, "index": row index of the shapes in the baseline subset}."""
+    tag = tag if tag.startswith("_") or tag == "" else "_" + tag
+    d = np.load(results / f"baseline_{split}{tag}_predictions.npz")
+    key_p, key_y, key_i = ("pred_z", "y_true_z", "test_index") if which == "test" else ("pred_val_z", "y_val_z", "val_index")
+    targets = [str(t) for t in d["targets"]]
+    mu, sd = d["y_mu"], d["y_sd"]
+    return {"targets": targets, "pred": d[key_p] * sd + mu,
+            "truth": pd.DataFrame(d[key_y] * sd + mu, columns=targets, index=d[key_i]), "index": d[key_i]}
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Decisions with uncertainty (notebook 04): question 1 = near-feasible?, question 2 = which shapes are best?
+
+def network_scores(pred: np.ndarray, targets: list) -> np.ndarray:
+    """Feasibility score predicted by every network: pred (networks, n, 12) physical -> (networks, n)."""
+    return np.stack([feasibility_score(pd.DataFrame(p, columns=targets)).to_numpy() for p in pred])
+
+
+def near_feasible_probability(pred: np.ndarray, targets: list, threshold: float = NEAR_FEASIBLE_SCORE) -> np.ndarray:
+    """Share of the networks that predict the shape near-feasible (score <= threshold): the ensemble's vote."""
+    return (network_scores(pred, targets) <= threshold).mean(axis=0)
+
+
+def cost_risk_curve(defer_order: np.ndarray, predicted: np.ndarray, truth: np.ndarray) -> pd.DataFrame:
+    """Send shapes to the physics code in the given order (most doubtful first) and decide the rest.
+
+    defer_order: indices of all shapes, first to defer first; predicted, truth: boolean labels (near-feasible).
+    One row per number m of deferred shapes (0 .. n-1):
+      cost            share of shapes sent to the physics code (m / n)
+      risk            share of wrong labels among the shapes the surrogate decides alone
+      false_feasible  share of the surrogate's 'yes' (among those it decides) that are not near-feasible
+      missed          share of the truly near-feasible shapes it decides alone that it labels 'no'"""
+    n = len(defer_order)
+    p, t = predicted[defer_order], truth[defer_order]
+    # counts over the kept shapes order[m:], for every m, as reversed cumulative sums
+    rc = lambda x: np.cumsum(x[::-1])[::-1].astype(float)
+    kept, wrong = rc(np.ones(n)), rc(p != t)
+    yes, wrong_yes = rc(p), rc(p & ~t)
+    pos, missed = rc(t), rc(t & ~p)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        return pd.DataFrame({"cost": np.arange(n) / n, "risk": wrong / kept,
+                             "false_feasible": wrong_yes / yes, "missed": missed / pos})
+
+
+def decision_curves(p_vote: np.ndarray, mean_score: np.ndarray, truth: np.ndarray, seed: int = 0,
+                    threshold: float = NEAR_FEASIBLE_SCORE) -> dict:
+    """Cost/risk curves of question 1 for one ensemble.
+
+    with uncertainty   label = majority vote (p >= 0.5); defer the most divided votes first (|p - 0.5| small),
+                       ties broken by the distance of the mean score to the threshold
+    without            label = score of the ensemble mean <= threshold; defer the shapes whose predicted score
+                       is closest to the threshold (no use of the disagreement between networks)
+    oracle             vote labels; defer exactly the wrong ones first (best possible curve)
+    random             vote labels; defer at random (no information)"""
+    vote = p_vote >= 0.5
+    dist = np.abs(mean_score - threshold)
+    by_vote = np.lexsort((dist, np.abs(p_vote - 0.5)))
+    rng = np.random.default_rng(seed)
+    return {
+        "with uncertainty (vote of the networks)": cost_risk_curve(by_vote, vote, truth),
+        "without uncertainty (distance to the threshold)": cost_risk_curve(np.argsort(dist), mean_score <= threshold, truth),
+        "oracle (defer exactly the errors)": cost_risk_curve(np.argsort(~(vote != truth), kind="stable"), vote, truth),
+        "random deferral": cost_risk_curve(rng.permutation(len(truth)), vote, truth),
+    }
+
+
+def cost_for_risk(curve: pd.DataFrame, max_risk: float, column: str = "risk") -> float:
+    """Smallest share of shapes to send to the physics code so that the given risk falls to max_risk or below."""
+    ok = curve.index[curve[column].fillna(0) <= max_risk]
+    return float(curve.loc[ok[0], "cost"]) if len(ok) else np.nan
+
+
+def pick_best(mu_obj: np.ndarray, sigma_obj: np.ndarray, p_vote: np.ndarray, n: int, min_vote: float = 0.5,
+              z: float = 0.0) -> np.ndarray:
+    """What an optimiser would keep: among shapes with vote >= min_vote, the n best by mu - z * sigma
+    (z = 0: trust the prediction; z = 1.645: prudent, penalise shapes the ensemble is unsure about)."""
+    eligible = np.flatnonzero(p_vote >= min_vote)
+    return eligible[np.argsort(-(mu_obj[eligible] - z * sigma_obj[eligible]))[:n]]
+
+
+def pick_report(chosen: np.ndarray, true_obj: np.ndarray, true_near: np.ndarray, n: int) -> dict:
+    """True quality of the chosen shapes, against the n truly best near-feasible shapes."""
+    ideal = np.argsort(-np.where(true_near, true_obj, -np.inf))[:n]
+    ok = chosen[true_near[chosen]]
+    return {"chosen": len(chosen),
+            "truly near-feasible (%)": 100 * true_near[chosen].mean() if len(chosen) else np.nan,
+            "true objective, chosen near-feasible (mean)": true_obj[ok].mean() if len(ok) else np.nan,
+            "true objective, ideal (mean)": true_obj[ideal].mean(),
+            "found among the true best n (%)": 100 * len(set(chosen) & set(ideal)) / n}
+
+
 def load_val(path: Path):
     """Ensemble-mean validation prediction of a saved run, or None if the run did not save it."""
     d = np.load(path)
